@@ -58,148 +58,145 @@ const latestQueryFormData = {
   datasource: '49__table',
 };
 
-describe('StandaloneDownloadControl', () => {
-  beforeEach(() => {
-    jest.clearAllMocks();
+beforeEach(() => {
+  jest.clearAllMocks();
 
-    mockUseExploreDataExport.mockReturnValue({
-      exportCSV,
-      exportCSVPivoted: jest.fn(),
-      exportJson,
-      exportExcel,
-      getExportPayload: jest.fn(),
-      handleExportError: jest.fn(),
-      streamingExportState,
-    });
+  mockUseExploreDataExport.mockReturnValue({
+    exportCSV,
+    exportCSVPivoted: jest.fn(),
+    exportJson,
+    exportExcel,
+    getExportPayload: jest.fn(),
+    handleExportError: jest.fn(),
+    streamingExportState,
   });
+});
 
-  test('renders the download button', () => {
+test('appends a contributed item to the dropdown and passes a json payload', async () => {
+  const getExportPayload = jest.fn().mockResolvedValue({
+    result_format: 'json',
+    result_type: 'full',
+  });
+  mockUseExploreDataExport.mockReturnValue({
+    exportCSV,
+    exportCSVPivoted: jest.fn(),
+    exportJson,
+    exportExcel,
+    getExportPayload,
+    handleExportError: jest.fn(),
+    streamingExportState,
+  });
+  const run = jest.fn();
+  const disposables = [
+    commands.registerCommand(
+      { id: 'ext.gs.standalone', title: 'Export to Google Sheets' },
+      run,
+    ),
+    menus.registerMenuItem(
+      { view: 'explore.standalone.download', command: 'ext.gs.standalone' },
+      'explore.standalone.download',
+      'primary',
+    ),
+  ];
+
+  try {
     render(
       <StandaloneDownloadControl
         latestQueryFormData={latestQueryFormData}
         canDownload
-      />,
-      { useRedux: true },
-    );
-
-    expect(
-      screen.getByTestId('standalone-download-button'),
-    ).toBeInTheDocument();
-  });
-
-  test('renders export options when download button is clicked', async () => {
-    render(
-      <StandaloneDownloadControl
-        latestQueryFormData={latestQueryFormData}
-        canDownload
-      />,
-      { useRedux: true },
-    );
-
-    await userEvent.click(screen.getByTestId('standalone-download-button'));
-
-    expect(await screen.findByText('Export to .CSV')).toBeInTheDocument();
-    expect(screen.getByText('Export to .JSON')).toBeInTheDocument();
-    expect(screen.getByText('Export to Excel')).toBeInTheDocument();
-  });
-
-  test('exports CSV when CSV option is clicked', async () => {
-    render(
-      <StandaloneDownloadControl
-        latestQueryFormData={latestQueryFormData}
-        canDownload
-      />,
-      { useRedux: true },
-    );
-
-    await userEvent.click(screen.getByTestId('standalone-download-button'));
-    await userEvent.click(await screen.findByText('Export to .CSV'));
-
-    expect(exportCSV).toHaveBeenCalledTimes(1);
-  });
-
-  test('exports JSON when JSON option is clicked', async () => {
-    render(
-      <StandaloneDownloadControl
-        latestQueryFormData={latestQueryFormData}
-        canDownload
+        slice={{ slice_id: 42, slice_name: 'Standalone chart' } as Slice}
       />,
       { useRedux: true },
     );
 
     await userEvent.click(screen.getByTestId('standalone-download-button'));
-    await userEvent.click(await screen.findByText('Export to .JSON'));
+    await userEvent.click(await screen.findByText('Export to Google Sheets'));
 
-    expect(exportJson).toHaveBeenCalledTimes(1);
-  });
-
-  test('exports Excel when Excel option is clicked', async () => {
-    render(
-      <StandaloneDownloadControl
-        latestQueryFormData={latestQueryFormData}
-        canDownload
-      />,
-      { useRedux: true },
+    const ctx = run.mock.calls[0][0] as {
+      chartId?: number;
+      chartName: string;
+      getPayload: () => Promise<Record<string, unknown>>;
+    };
+    expect(ctx.chartId).toBe(42);
+    expect(ctx.chartName).toBe('Standalone chart');
+    expect(await ctx.getPayload()).toEqual(
+      expect.objectContaining({ result_format: 'json' }),
     );
+    expect(getExportPayload).toHaveBeenCalledWith('full');
+  } finally {
+    disposables.forEach(d => d.dispose());
+  }
+});
 
-    await userEvent.click(screen.getByTestId('standalone-download-button'));
-    await userEvent.click(await screen.findByText('Export to Excel'));
+test('renders the download button', () => {
+  render(
+    <StandaloneDownloadControl
+      latestQueryFormData={latestQueryFormData}
+      canDownload
+    />,
+    { useRedux: true },
+  );
 
-    expect(exportExcel).toHaveBeenCalledTimes(1);
-  });
-  test('appends a contributed item to the dropdown and passes a json payload', async () => {
-    const getExportPayload = jest.fn().mockResolvedValue({
-      result_format: 'json',
-      result_type: 'full',
-    });
-    mockUseExploreDataExport.mockReturnValue({
-      exportCSV,
-      exportCSVPivoted: jest.fn(),
-      exportJson,
-      exportExcel,
-      getExportPayload,
-      handleExportError: jest.fn(),
-      streamingExportState,
-    });
-    const run = jest.fn();
-    const disposables = [
-      commands.registerCommand(
-        { id: 'ext.gs.standalone', title: 'Export to Google Sheets' },
-        run,
-      ),
-      menus.registerMenuItem(
-        { view: 'explore.standalone.download', command: 'ext.gs.standalone' },
-        'explore.standalone.download',
-        'primary',
-      ),
-    ];
+  expect(screen.getByTestId('standalone-download-button')).toBeInTheDocument();
+});
 
-    try {
-      render(
-        <StandaloneDownloadControl
-          latestQueryFormData={latestQueryFormData}
-          canDownload
-          slice={{ slice_id: 42, slice_name: 'Standalone chart' } as Slice}
-        />,
-        { useRedux: true },
-      );
+test('renders export options when download button is clicked', async () => {
+  render(
+    <StandaloneDownloadControl
+      latestQueryFormData={latestQueryFormData}
+      canDownload
+    />,
+    { useRedux: true },
+  );
 
-      await userEvent.click(screen.getByTestId('standalone-download-button'));
-      await userEvent.click(await screen.findByText('Export to Google Sheets'));
+  await userEvent.click(screen.getByTestId('standalone-download-button'));
 
-      const ctx = run.mock.calls[0][0] as {
-        chartId?: number;
-        chartName: string;
-        getPayload: () => Promise<Record<string, unknown>>;
-      };
-      expect(ctx.chartId).toBe(42);
-      expect(ctx.chartName).toBe('Standalone chart');
-      expect(await ctx.getPayload()).toEqual(
-        expect.objectContaining({ result_format: 'json' }),
-      );
-      expect(getExportPayload).toHaveBeenCalledWith('full');
-    } finally {
-      disposables.forEach(d => d.dispose());
-    }
-  });
+  expect(await screen.findByText('Export to .CSV')).toBeInTheDocument();
+  expect(screen.getByText('Export to .JSON')).toBeInTheDocument();
+  expect(screen.getByText('Export to Excel')).toBeInTheDocument();
+});
+
+test('exports CSV when CSV option is clicked', async () => {
+  render(
+    <StandaloneDownloadControl
+      latestQueryFormData={latestQueryFormData}
+      canDownload
+    />,
+    { useRedux: true },
+  );
+
+  await userEvent.click(screen.getByTestId('standalone-download-button'));
+  await userEvent.click(await screen.findByText('Export to .CSV'));
+
+  expect(exportCSV).toHaveBeenCalledTimes(1);
+});
+
+test('exports JSON when JSON option is clicked', async () => {
+  render(
+    <StandaloneDownloadControl
+      latestQueryFormData={latestQueryFormData}
+      canDownload
+    />,
+    { useRedux: true },
+  );
+
+  await userEvent.click(screen.getByTestId('standalone-download-button'));
+  await userEvent.click(await screen.findByText('Export to .JSON'));
+
+  expect(exportJson).toHaveBeenCalledTimes(1);
+});
+
+test('exports Excel when Excel option is clicked', async () => {
+  render(
+    <StandaloneDownloadControl
+      latestQueryFormData={latestQueryFormData}
+      canDownload
+    />,
+    { useRedux: true },
+  );
+
+  await userEvent.click(screen.getByTestId('standalone-download-button'));
+  await userEvent.click(await screen.findByText('Export to Excel'));
+
+  expect(exportExcel).toHaveBeenCalledTimes(1);
 });

@@ -51,6 +51,7 @@ module.exports = {
             'extensions/extension-points/chat',
             'extensions/extension-points/semantic-layers',
             'extensions/extension-points/download-menus',
+            'extensions/extension-points/version-history',
           ],
         },
         'extensions/development',
