@@ -40,6 +40,8 @@ import type {
   menus,
   navigation,
   sqlLab,
+  theme,
+  toasts,
   views,
 } from 'src/core';
 
@@ -58,6 +60,8 @@ export interface Namespaces {
   menus: typeof menus;
   navigation: typeof navigation;
   sqlLab: typeof sqlLab;
+  theme: typeof theme;
+  toasts: typeof toasts;
   views: typeof views;
 }
 
