@@ -41,6 +41,10 @@ class CanvasForbiddenError(ForbiddenError):
     message = _("Changing this canvas is forbidden")
 
 
+class CanvasExportForbiddenError(ForbiddenError):
+    message = _("Exporting data is forbidden")
+
+
 class CanvasInvalidError(CommandInvalidError):
     message = _("Canvas parameters are invalid.")
 
@@ -136,12 +140,14 @@ class DraftConflictError(CommandException):
         if canvas_changed:
             self.recovery_type = "CanvasRevisionConflict"
             message = _(
-                "The canvas changed since this draft started; start a new draft."
+                "The canvas changed since this draft started; rebase the draft "
+                "onto it to keep its changes."
             )
         elif self.widgets:
             self.recovery_type = "WidgetRevisionConflict"
             message = _(
-                "Widgets this draft changes were changed since; start a new draft."
+                "Widgets this draft changes were saved since; rebase the draft "
+                "onto the canvas to keep its other changes."
             )
         else:
             self.recovery_type = "DraftRevisionConflict"

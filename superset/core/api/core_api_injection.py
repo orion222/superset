@@ -23,7 +23,11 @@ into the abstract superset-core API modules. This allows the core API
 to be used with direct imports while maintaining loose coupling.
 """
 
-from typing import Any, Callable, TYPE_CHECKING, TypeVar
+import logging
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
+from typing import Any, TYPE_CHECKING, TypeVar
+from uuid import UUID
 
 from sqlalchemy.orm import scoped_session
 
@@ -33,6 +37,8 @@ from superset.extensions.permissions import register_extension_resource
 if TYPE_CHECKING:
     from superset_core.common.models import Database
     from superset_core.rest_api.api import RestApi
+
+logger: logging.Logger = logging.getLogger(__name__)
 
 
 def inject_dao_implementations() -> None:
@@ -172,6 +178,55 @@ def inject_task_implementations() -> None:
     core_tasks_decorators_module.get_context = get_context
 
 
+def inject_canvas_export_implementations() -> None:
+    """
+    Replace abstract canvas export functions in superset_core.canvas.export with
+    concrete implementations from Superset.
+    """
+    import superset_core.canvas.export as core_canvas_export_module
+
+    from superset.canvas.export import (
+        can_export_canvas,
+        can_export_data,
+        describe_canvas_export,
+        iter_canvas_widget_results,
+        run_canvas_widget,
+    )
+
+    core_canvas_export_module.run_canvas_widget = run_canvas_widget
+    core_canvas_export_module.iter_canvas_widget_results = iter_canvas_widget_results
+    core_canvas_export_module.describe_canvas_export = describe_canvas_export
+    core_canvas_export_module.can_export_canvas = can_export_canvas
+    core_canvas_export_module.can_export_data = can_export_data
+
+
+def inject_user_implementations() -> None:
+    """
+    Replace abstract user functions in superset_core.common.users with concrete
+    implementations from Superset.
+    """
+    import superset_core.common.users as core_users_module
+
+    from superset.daos.user import UserDAO
+    from superset.utils.core import override_user
+
+    @contextmanager
+    def _as_user(user_id: int) -> Iterator[None]:
+        user = UserDAO.find_by_id(user_id)
+        if user is None:
+            raise ValueError(f"User {user_id} does not exist")
+        # A deactivated account can't log in, so it doesn't act in tasks either.
+        if not user.active:
+            raise ValueError(f"User {user_id} is inactive")
+        with override_user(user, force=True):
+            yield
+
+    def as_user(user_id: int) -> AbstractContextManager[None]:
+        return _as_user(user_id)
+
+    core_users_module.as_user = as_user
+
+
 def inject_rest_api_implementations() -> None:
     """
     Replace abstract REST API decorators in superset_core.rest_api.decorators
@@ -306,24 +361,49 @@ def inject_semantic_layer_implementations() -> None:
     import superset_core.semantic_layers.decorators as core_sl_module
 
     import superset.extensions.context as context_module
+    from superset.semantic_layers.display import (
+        clean_short_name,
+        ExtensionRef,
+        resolve_logo_url,
+    )
     from superset.semantic_layers.registry import registry
 
     def semantic_layer_impl(
         id: str,
         name: str,
         description: str | None = None,
+        short_name: str | None = None,
+        logo: str | None = None,
+        **unsupported: Any,
     ) -> Callable[[Any], Any]:
         def decorator(cls: Any) -> Any:
+            extension: ExtensionRef | None = None
             if context := context_module.get_current_extension_context():
-                prefixed_id = (
-                    f"extensions.{context.extension.publisher}."
-                    f"{context.extension.name}.{id}"
+                extension = ExtensionRef(
+                    publisher=context.extension.publisher,
+                    name=context.extension.name,
+                    version=context.extension.version,
                 )
+                prefixed_id = f"extensions.{extension.publisher}.{extension.name}.{id}"
             else:
                 prefixed_id = id
 
+            if unsupported:
+                # Registration arguments are display metadata that is safe to
+                # ignore, so a provider built against a newer superset-core
+                # still loads here. Behavior belongs on the provider class.
+                logger.warning(
+                    "Semantic layer %r passed registration arguments this "
+                    "Superset version does not support (or misspelled them); "
+                    "ignoring: %r",
+                    prefixed_id,
+                    sorted(unsupported),
+                )
+
             cls.name = name
             cls.description = description
+            cls.short_name = clean_short_name(short_name, prefixed_id)
+            cls.logo_url = resolve_logo_url(logo, prefixed_id, extension)
             cls._semantic_layer_id = prefixed_id
             registry[prefixed_id] = cls
             return cls
@@ -419,6 +499,92 @@ def inject_widget_implementations() -> None:
     import superset.widgets.builtin  # noqa: F401  pylint: disable=unused-import
 
 
+def inject_canvas_implementations() -> None:  # noqa: C901
+    """
+    Replace the abstract lookups in ``superset_core.canvas.placements`` with
+    the host's: a placement's saved widget, read with the canvas's access
+    rules (the role's ``can_read`` on Canvas and the object-level access to
+    the canvas, draft or version), and which saved widgets the current user
+    may change. The resolver
+    canvases use reads widgets without an access filter, as a canvas grants
+    read access to what it places, so it stays the host's own.
+    """
+    from collections.abc import Iterable
+
+    import superset_core.canvas.placements as core_placements_module
+    from superset_core.canvas import StoredWidget
+    from superset_core.canvas.placements import PlacementNotFoundError
+
+    def canvases_readable() -> bool:
+        """
+        The route-level gate the canvas's own read routes apply, the
+        ``can_read`` on Canvas that ``@protect()`` enforces, which an
+        extension's own route permission says nothing about. The object-level
+        gate is ``load_placement``'s.
+        """
+        from superset.extensions import feature_flag_manager, security_manager
+
+        return feature_flag_manager.is_feature_enabled(
+            "CANVAS"
+        ) and security_manager.can_access("can_read", "Canvas")
+
+    def load_placed_widget(
+        canvas_id: str,
+        placement_id: str,
+        draft_token: str | None = None,
+        *,
+        version: str | None = None,
+    ) -> tuple[str, StoredWidget]:
+        from superset.commands.canvas.placement_data import load_placement
+        from superset.commands.exceptions import ForbiddenError, ObjectNotFoundError
+        from superset.extensions import security_manager
+
+        if not canvases_readable():
+            raise PlacementNotFoundError(placement_id)
+        # Reading a draft needs what the canvas's draft routes need.
+        if draft_token and not security_manager.can_access("can_write", "Canvas"):
+            raise PlacementNotFoundError(placement_id)
+        # A draft wins over a version, so only the one that is read is parsed.
+        try:
+            version_uuid = UUID(version) if version and not draft_token else None
+        except ValueError as ex:
+            raise PlacementNotFoundError(placement_id) from ex
+        try:
+            placement = load_placement(
+                canvas_id, placement_id, draft_token, version_uuid
+            )
+        except (ObjectNotFoundError, ForbiddenError) as ex:
+            raise PlacementNotFoundError(placement_id) from ex
+        if placement.widget_id is None or placement.widget is None:
+            raise PlacementNotFoundError(placement_id)
+        return placement.widget_id, placement.widget
+
+    def editable_widgets(
+        widget_ids: Iterable[str], draft_token: str | None = None
+    ) -> set[str]:
+        from superset.canvas.definition.registry import get_widget_resolver
+        from superset.commands.canvas.draft import load_draft
+        from superset.commands.exceptions import ForbiddenError, ObjectNotFoundError
+        from superset.extensions import security_manager
+
+        # Changing a placed widget goes through the canvas write routes.
+        if not canvases_readable() or not security_manager.can_access(
+            "can_write", "Canvas"
+        ):
+            return set()
+        if not draft_token:
+            return get_widget_resolver().editable(widget_ids)
+        # The draft's resolver counts the widgets the draft created as the
+        # caller's, as it does when the draft's placements are read.
+        try:
+            return load_draft(draft_token).resolver().editable(widget_ids)
+        except (ObjectNotFoundError, ForbiddenError):
+            return set()
+
+    core_placements_module.load_placed_widget = load_placed_widget
+    core_placements_module.editable_widgets = editable_widgets
+
+
 def inject_storage_implementations() -> None:
     """
     Replace abstract storage classes in superset_core.extensions.storage with concrete
@@ -465,8 +631,11 @@ def initialize_core_api_dependencies() -> None:
     inject_model_session_implementation()
     inject_query_implementations()
     inject_task_implementations()
+    inject_canvas_export_implementations()
+    inject_user_implementations()
     inject_rest_api_implementations()
     inject_semantic_layer_implementations()
     inject_widget_implementations()
+    inject_canvas_implementations()
     inject_storage_implementations()
     inject_extension_context()
